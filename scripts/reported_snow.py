@@ -190,20 +190,36 @@ def _parse_kiroro(html: str):
 
 
 def _parse_teine(html: str):
-    # 2026-11 官網改版：積雪區塊變成「標籤在前、數字在後」
-    # （山頂積雪 Peak-depth 25cm / 山麓積雪 Base-depth 0cm），
-    # 舊寫法抓標籤「前面」的數字，會撈到 24h 降雪當山頂。改在文字層抓標籤後的數字。
+    # 2026-12-10 修正：官網版式會在「數字在前」（95cm Peak-depth / 50cm Base-depth）
+    # 與「標籤在前」（Peak-depth 25cm）之間變換；舊寫法固定找標籤「後面」的數字，
+    # 遇數字在前的版式會抓到隔壁 block 的數（把山麓 50 當山頂、漏掉真正山頂 95，
+    # Evan 2026-12-10 反映）。改法：先數兩種版式各出現幾次、取多數決，再對應提取。
+    # 教訓：版式會變，parser 不能綁死單方向，也要有回歸 fixture 鎖兩個方向。
     text = re.sub(r"<!--[\s\S]*?-->", " ", html)
     text = re.sub(r"<[^>]+>", " ", unescape(text))
     text = re.sub(r"\s+", " ", text)
-    peak = re.search(r"(?:Peak-depth|山頂積雪)[^0-9]{0,40}?(\d{1,4})\s*cm", text)
-    base = re.search(r"(?:Base-depth|山麓積雪)[^0-9]{0,40}?(\d{1,4})\s*cm", text)
-    if not peak and not base:
+    num = r"(\d{1,4})\s*cm"
+    peak_lab = r"(?:Peak[-\s]?depth|山頂積雪)"
+    base_lab = r"(?:Base[-\s]?depth|山麓積雪)"
+    all_lab = peak_lab + "|" + base_lab
+    # 版式A：數字在前（"95cm Peak-depth"）；版式B：標籤在前（"Peak-depth 25cm"）
+    lay_a = re.findall(num + r"\s*" + all_lab, text)
+    lay_b = re.findall(all_lab + r"\s*" + num, text)
+    if lay_a and len(lay_a) >= len(lay_b):
+        pa = re.findall(num + r"\s*" + peak_lab, text)
+        ba = re.findall(num + r"\s*" + base_lab, text)
+        peak = int(pa[0]) if pa else None
+        base = int(ba[0]) if ba else None
+    elif lay_b:
+        pb = re.findall(peak_lab + r"[^0-9]{0,20}?" + num, text)
+        bb = re.findall(base_lab + r"[^0-9]{0,20}?" + num, text)
+        peak = int(pb[0]) if pb else None
+        base = int(bb[0]) if bb else None
+    else:
         return None
-    return (
-        int(peak.group(1)) if peak else None,
-        int(base.group(1)) if base else None,
-    )
+    if peak is None and base is None:
+        return None
+    return (peak, base)
 
 
 def _parse_rusutsu(html: str):

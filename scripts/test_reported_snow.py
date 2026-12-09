@@ -29,6 +29,7 @@ from reported_snow import (  # noqa: E402
     _parse_nozawa,
     _parse_prince,
     _parse_snow_label,
+    _parse_teine,
     _parse_togakushi,
     _parse_tsugaike,
     _parse_yukiyama,
@@ -121,6 +122,7 @@ def main() -> int:
         "niseko-annupuri": (_parse_yukiyama, lambda v: v and v[0] >= 10),  # 12/3 API 山頂30/山麓20
         "niseko-hanazono": (_parse_yukiyama, lambda v: v and v[0] >= 10),
         "niseko-village": (_parse_yukiyama, lambda v: v and v[1] and v[1] >= 5),  # 12/3 山麓20（山頂 0→None）
+        "sapporo-teine": (_parse_teine, lambda v: v and v[0] >= 30),  # 12/10 官網山頂95；只驗有值＋量級下限
     }
     for rid, (parser, ok) in live_expect.items():
         try:
@@ -200,8 +202,17 @@ def main() -> int:
 
     # --- 3) 標籤遺失 → None ---
     junk = "<html><body><p>今日は良い天気です</p></body></html>"
-    for rid in ("hakuba-happo-one", "nozawa-onsen", "zao-onsen-ski-resort", "togakushi-ski-area"):
+    for rid in ("hakuba-happo-one", "nozawa-onsen", "zao-onsen-ski-resort", "togakushi-ski-area", "sapporo-teine"):
         check(f"missing-label {rid}", PARSERS_GET(rid)(junk) is None)
+
+    # --- 3b) 手稲版式 regressions（2026-12-10：官網「數字在前」版式曾把山麓當山頂）---
+    t_nowrap = "<div>Highland Ski Center 10cm 24 hour snowfall amount 95cm Peak-depth 50cm Base-depth 粉雪</div>"
+    check("teine num-before-label", _parse_teine(t_nowrap) == (95, 50), str(_parse_teine(t_nowrap)))
+    t_label_first = "<div>山頂積雪 Peak-depth 25cm 山麓積雪 Base-depth 0cm</div>"
+    check("teine label-before-number", _zero_none(_parse_teine(t_label_first)) == (25, None),
+          str(_zero_none(_parse_teine(t_label_first))))
+    t_jp = "<div>山頂積雪 88cm 山麓積雪 40cm</div>"
+    check("teine jp-labels", _parse_teine(t_jp) == (88, 40), str(_parse_teine(t_jp)))
 
     # --- 4) 開季前空白/全 0 → _zero_none 後 None（走回退層）---
     zeroish = {
