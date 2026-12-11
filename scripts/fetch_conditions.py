@@ -237,6 +237,44 @@ def summarize(row: dict, block: dict, obs_time: str, obs_row: dict | None) -> di
     return item
 
 
+def carry_over_reported(
+    by_id: dict,
+    prev_by_id: dict,
+    prev_updated: str | None,
+    failed_ids: set,
+) -> int:
+    """官網擷取失敗時維持上一次官網值，不降級成模型／觀測站推估。
+
+    Evan 規則（2026-12-11）：雪場在開放期間（上一次 depth_kind=resort，
+    代表官網當時有在報數據），這次官網擷取失敗（多為瞬時逾時）時，
+    維持上一次的 depth／rep，不切回 Open-Meteo 推估；上一次若已是
+    推估或沒有數據則不沿用，照原本推估路徑走。rep_carried 記錄上次的
+    更新時間戳，方便判斷數據維持了多久。
+    """
+    carried = 0
+    for rid in sorted(failed_ids):
+        item = by_id.get(rid)
+        prev = prev_by_id.get(rid)
+        if not item or not prev:
+            continue
+        if prev.get("depth_kind") != "resort":
+            continue
+        rep = prev.get("rep")
+        if not rep:
+            continue
+        depth = prev.get("depth")
+        if depth is None:
+            depth = max(rep.get("summit") or 0, rep.get("base") or 0) or None
+        if depth is None:
+            continue
+        item["rep"] = rep
+        item["depth"] = depth
+        item["depth_kind"] = "resort"
+        item["rep_carried"] = prev_updated or True
+        carried += 1
+    return carried
+
+
 def main() -> None:
     resorts = json.loads(RESORTS.read_text(encoding="utf-8"))["resorts"]
     print(f"resorts {len(resorts)}", flush=True)
@@ -296,6 +334,14 @@ def main() -> None:
     reported_ok = 0
     try:
         from reported_snow import API_PAGES, MULTI_PAGES, STATUS_PAGES, fetch_multi, fetch_reported
+        prev_by_id: dict = {}
+        prev_updated = None
+        try:
+            prev_doc = json.loads(OUT.read_text(encoding="utf-8"))
+            prev_by_id = prev_doc.get("resorts") or {}
+            prev_updated = prev_doc.get("updated")
+        except Exception:  # noqa: BLE001
+            pass
 
         raw_pages = {}
         for rid, page_url in list(STATUS_PAGES.items()) + list(API_PAGES.items()):
@@ -322,6 +368,17 @@ def main() -> None:
                 item["depth"] = best
                 item["depth_kind"] = "resort"
                 reported_ok += 1
+        # Evan 規則（2026-12-11）：官網擷取失敗時維持上次官網值，不降級成推估
+        failed_ids = (set(STATUS_PAGES) | set(API_PAGES)) - set(raw_pages)
+        for page_url, area in MULTI_PAGES.items():
+            if page_url not in raw_multi:
+                failed_ids.update(area.values())
+        carried = carry_over_reported(by_id, prev_by_id, prev_updated, failed_ids)
+        if carried:
+            print(
+                f"carried over last resort depth for {carried} resorts (official fetch failed)",
+                flush=True,
+            )
     except Exception as exc:  # noqa: BLE001
         print(f"reported snow step skipped: {exc}", flush=True)
     print(f"resort-reported depth applied to {reported_ok} resorts", flush=True)
